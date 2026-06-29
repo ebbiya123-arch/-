@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>온라인 꼭짓점 땅따먹기</title>
+    <!-- Firebase SDK 로드 -->
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+    
+    <style>
+        body { font-family: 'Malgun Gothic', sans-serif; display: flex; flex-direction: column; align-items: center; background-color: #f4f4f9; margin: 0; padding: 20px; }
+        #lobby { margin-top: 100px; text-align: center; }
+        #game-container { display: none; flex-direction: column; align-items: center; }
+        .info-panel { display: flex; justify-content: space-between; width: 800px; background: white; padding: 15px 20px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        .player-info { text-align: center; padding: 10px 20px; border-radius: 8px; width: 150px; }
+        .player1 { background-color: #ffe0e0; border: 2px solid #ff4d4d; }
+        .player2 { background-color: #e0f0ff; border: 2px solid #4da6ff; }
+        .active-turn { box-shadow: 0 0 10px 3px rgba(0,0,0,0.2); font-weight: bold; transform: scale(1.05); transition: 0.2s; }
+        .controls { text-align: center; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+        button { padding: 8px 16px; font-size: 14px; cursor: pointer; border: none; border-radius: 5px; background-color: #4CAF50; color: white; font-weight: bold; }
+        button:disabled { background-color: #ccc; cursor: not-allowed; }
+        .btn-create { font-size: 20px; padding: 15px 30px; background-color: #2196F3; }
+        #board { display: grid; grid-template-columns: repeat(30, 20px); grid-template-rows: repeat(20, 20px); gap: 1px; background-color: #ccc; border: 2px solid #999; }
+        .cell { width: 20px; height: 20px; background-color: white; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 10px; }
+        .cell.p1 { background-color: #ff4d4d; } .cell.p2 { background-color: #4da6ff; }
+        .cell.p1-temp { background-color: #ffb3b3; } .cell.p2-temp { background-color: #b3d9ff; }
+        .start-1 { box-shadow: inset 0 0 0 3px #ff4d4d; background-color: #fff0f0; } .start-2 { box-shadow: inset 0 0 0 3px #4da6ff; background-color: #f0f8ff; }
+        .room-info { background: #333; color: white; padding: 10px; border-radius: 5px; margin-bottom: 20px; font-size: 14px; }
+    </style>
+</head>
+<body>
+
+    <div id="lobby">
+        <h1>온라인 꼭짓점 땅따먹기</h1>
+        <p>친구와 함께 실시간으로 게임을 즐겨보세요!</p>
+        <button class="btn-create" onclick="createRoom()">새로운 게임방 만들기</button>
+    </div>
+
+    <div id="game-container">
+        <h1>온라인 꼭짓점 땅따먹기</h1>
+        <div class="room-info" id="room-link-display">방 주소를 불러오는 중...</div>
+        
+        <div class="info-panel">
+            <div id="p1-panel" class="player-info player1">
+                <div><strong>Player 1 (빨강)</strong> <span id="me-p1" style="color:red; display:none;">(나)</span></div>
+                <div>넓이: <span id="p1-score">0</span> | 경고: <span id="p1-warn">0</span>/3</div>
+            </div>
+            
+            <div class="controls">
+                <div id="dice-display" style="font-size:18px; font-weight:bold;">대기 중...</div>
+                <div id="sys-msg" style="color:#d32f2f; font-size:14px; font-weight:bold;"></div>
+                <div style="display: flex; gap: 8px;">
+                    <button id="btn-roll" onclick="rollDice()" disabled>🎲 굴리기</button>
+                    <button id="btn-cancel" onclick="cancelPlacement()" disabled style="background-color: #666;">선택 취소</button>
+                </div>
+            </div>
+
+            <div id="p2-panel" class="player-info player2">
+                <div><strong>Player 2 (파랑)</strong> <span id="me-p2" style="color:blue; display:none;">(나)</span></div>
+                <div>넓이: <span id="p2-score">0</span> | 경고: <span id="p2-warn">0</span>/3</div>
+            </div>
+        </div>
+        <div id="board"></div>
+    </div>
+
+    <script>
+        const firebaseConfig = {
+            apiKey: "AIzaSyBXdyJOAm92KmhyI1kwB4-X6HA7HxSYosY",
+            authDomain: "play-togather-8f137.firebaseapp.com",
+            projectId: "play-togather-8f137",
+            storageBucket: "play-togather-8f137.firebasestorage.app",
+            messagingSenderId: "589431724485",
+            appId: "1:589431724485:web:6ee7e4f067a88f56f253ac"
+        };
+
+        firebase.initializeApp(firebaseConfig);
+        const db = firebase.database();
+
+        const ROWS = 20, COLS = 30;
+        let myPlayerNum = 0; // 1(방장) 또는 2(접속자)
+        let roomId = new URLSearchParams(window.location.search).get('room');
+        let roomRef = null;
+        
+        // 로컬 상태 복사본
+        let gameState = null;
+        let currentTempShape = []; // 현재 턴에 임시로 놓은 칸들
+
+        const startPos = { 1: {r: 0, c: 0}, 2: {r: ROWS-1, c: COLS-1} };
+
+        // 1. 방 생성 로직
+        function createRoom() {
+            const newRoomId = Math.random().toString(36).substring(2, 8).toUpperCase();
+            
+            // 초기 게임 상태
+            const initialState = {
+                board: Array(ROWS).fill().map(() => Array(COLS).fill(0)),
+                currentPlayer: 1,
+                scores: { 1: 0, 2: 0 },
+                warnings: { 1: 0, 2: 0 },
+                state: 'WAIT_ROLL',
+                diceValue: 0,
+                remainingCells: 0,
+                winner: 0
+            };
+
+            db.ref('rooms/' + newRoomId).set(initialState).then(() => {
+                window.location.href = `?room=${newRoomId}`;
+            });
+        }
+
+        // 2. 방 접속 및 초기화
+        window.onload = () => {
+            if (roomId) {
+                document.getElementById('lobby').style.display = 'none';
+                document.getElementById('game-container').style.display = 'flex';
+                
+                const link = window.location.href;
+                document.getElementById('room-link-display').innerHTML = `🔗 친구에게 이 링크를 보내세요: <strong>${link}</strong>`;
+                
+                roomRef = db.ref('rooms/' + roomId);
+                
+                // 역할 배정 (로컬 스토리지 활용하여 새로고침 시 유지)
+                let storedRole = sessionStorage.getItem(`role_${roomId}`);
+                if (storedRole) {
+                    myPlayerNum = parseInt(storedRole);
+                    setupGame();
+                } else {
+                    // 빈 자리 확인 후 배정
+                    roomRef.once('value', snapshot => {
+                        if (snapshot.exists()) {
+                            let data = snapshot.val();
+                            if (!data.player1_joined) {
+                                myPlayerNum = 1;
+                                roomRef.update({ player1_joined: true });
+                            } else if (!data.player2_joined) {
+                                myPlayerNum = 2;
+                                roomRef.update({ player2_joined: true });
+                            } else {
+                                alert('방이 꽉 찼습니다! 관전 모드로 전환됩니다.');
+                                myPlayerNum = 0;
+                            }
+                            sessionStorage.setItem(`role_${roomId}`, myPlayerNum);
+                            setupGame();
+                        } else {
+                            alert('존재하지 않는 방입니다.');
+                            window.location.href = '?';
+                        }
+                    });
+                }
+            }
+        };
+
+        function setupGame() {
+            if (myPlayerNum === 1) document.getElementById('me-p1').style.display = 'inline';
+            if (myPlayerNum === 2) document.getElementById('me-p2').style.display = 'inline';
+            initBoard();
+
+            // 🔥 실시간 데이터 리스너 (서버 데이터가 바뀔 때마다 실행)
+            roomRef.on('value', snapshot => {
+                gameState = snapshot.val();
+                if (!gameState) return;
+                
+                updateUIFromState();
+            });
+        }
+
+        // 보드 그리기 (HTML 엘리먼트 생성)
+        function initBoard() {
+            const boardEl = document.getElementById('board');
+            boardEl.innerHTML = '';
+            for (let r = 0; r < ROWS; r++) {
+                for (let c = 0; c < COLS; c++) {
+                    const cell = document.createElement('div');
+                    cell.className = 'cell';
+                    cell.id = `cell-${r}-${c}`;
+                    cell.onclick = () => handleCellClick(r, c);
+                    boardEl.appendChild(cell);
+                }
+            }
+        }
+
+        // 3. UI 업데이트 (서버 데이터를 화면에 반영)
+        function updateUIFromState() {
+            // 점수 및 상태 텍스트
+            document.getElementById('p1-score').innerText = gameState.scores[1];
+            document.getElementById('p2-score').innerText = gameState.scores[2];
+            document.getElementById('p1-warn').innerText = gameState.warnings[1];
+            document.getElementById('p2-warn').innerText = gameState.warnings[2];
+
+            // 턴 패널 하이라이트
+            document.getElementById('p1-panel').className = `player-info player1 ${gameState.currentPlayer === 1 ? 'active-turn' : ''}`;
+            document.getElementById('p2-panel').className = `player-info player2 ${gameState.currentPlayer === 2 ? 'active-turn' : ''}`;
+
+            // 내 차례인지 확인
+            const isMyTurn = (myPlayerNum === gameState.currentPlayer);
+
+            // 버튼 제어
+            if (gameState.state === 'WAIT_ROLL') {
+                document.getElementById('dice-display').innerText = isMyTurn ? '주사위를 굴려주세요!' : '상대방의 턴입니다...';
+                document.getElementById('btn-roll').disabled = !isMyTurn;
+                document.getElementById('btn-cancel').disabled = true;
+            } else if (gameState.state === 'PLACING') {
+                document.getElementById('dice-display').innerText = `주사위: ${gameState.diceValue} (남은 칸: ${gameState.remainingCells})`;
+                document.getElementById('btn-roll').disabled = true;
+                document.getElementById('btn-cancel').disabled = (!isMyTurn || currentTempShape.length === 0);
+            } else if (gameState.state === 'GAME_OVER') {
+                document.getElementById('dice-display').innerText = '게임 종료!';
+                document.getElementById('btn-roll').disabled = true;
+                document.getElementById('btn-cancel').disabled = true;
+                
+                let winMsg = gameState.winner === 1 ? "Player 1 승리!" : (gameState.winner === 2 ? "Player 2 승리!" : "무승부!");
+                alert(`게임이 종료되었습니다.\n${winMsg}`);
+                roomRef.off(); // 통신 종료
+            }
+
+            // 보드 렌더링
+            const board = gameState.board;
+            for (let r = 0; r < ROWS; r++) {
+                for (let c = 0; c < COLS; c++) {
+                    const cell = document.getElementById(`cell-${r}-${c}`);
+                    cell.className = 'cell';
+                    cell.innerText = '';
+                    
+                    if (board[r][c] === 1) cell.classList.add('p1');
+                    else if (board[r][c] === 2) cell.classList.add('p2');
+                    else {
+                        if (gameState.scores[1] === 0 && r === startPos[1].r && c === startPos[1].c) { cell.classList.add('start-1'); cell.innerText = 'S1'; }
+                        if (gameState.scores[2] === 0 && r === startPos[2].r && c === startPos[2].c) { cell.classList.add('start-2'); cell.innerText = 'S2'; }
+                    }
+                }
+            }
+
+            // 내가 임시로 선택한 칸 표시
+            currentTempShape.forEach((pos, idx) => {
+                const cell = document.getElementById(`cell-${pos.r}-${pos.c}`);
+                cell.classList.add(myPlayerNum === 1 ? 'p1-temp' : 'p2-temp');
+                cell.innerText = idx + 1;
+            });
+        }
+
+        function sysMsg(msg) { document.getElementById('sys-msg').innerText = msg; }
+
+        // 4. 게임 액션 (서버로 데이터 전송)
+        function rollDice() {
+            if (myPlayerNum !== gameState.currentPlayer || gameState.state !== 'WAIT_ROLL') return;
+            
+            const roll = Math.floor(Math.random() * 6) + 1;
+            
+            // 실전에서는 서버측 스크립트나 DFS를 여기서 돌려 검증해야 하나, 
+            // 클라이언트 동기화 모델이므로 간소화하여 바로 진행 상태로 변경합니다.
+            roomRef.update({
+                state: 'PLACING',
+                diceValue: roll,
+                remainingCells: roll
+            });
+        }
+
+        // 인접 판별 유틸리티 (로컬 계산)
+        function hasEdgeContact(r, c, playerNum) {
+            const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+            return dirs.some(([dr, dc]) => {
+                const nr = r + dr, nc = c + dc;
+                return nr >= 0 && nr < ROWS && nc >= 0 && nc < COLS && gameState.board[nr][nc] === playerNum;
+            });
+        }
+        function hasVertexContact(r, c, playerNum) {
+            const dirs = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+            return dirs.some(([dr, dc]) => {
+                const nr = r + dr, nc = c + dc;
+                return nr >= 0 && nr < ROWS && nc >= 0 && nc < COLS && gameState.board[nr][nc] === playerNum;
+            });
+        }
+        function hasTempEdgeContact(r, c) {
+            const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+            return dirs.some(([dr, dc]) => currentTempShape.some(p => p.r === r + dr && p.c === c + dc));
+        }
+
+        function handleCellClick(r, c) {
+            if (myPlayerNum !== gameState.currentPlayer || gameState.state !== 'PLACING') return;
+            if (gameState.board[r][c] !== 0 || currentTempShape.some(p => p.r === r && p.c === c)) return;
+
+            const isFirstMove = gameState.scores[myPlayerNum] === 0;
+            const isFirstCell = currentTempShape.length === 0;
+
+            if (isFirstCell) {
+                if (isFirstMove) {
+                    if (r !== startPos[myPlayerNum].r || c !== startPos[myPlayerNum].c) { sysMsg("지정된 시작점(S1/S2)에서 출발해야 합니다!"); return; }
+                } else {
+                    if (hasEdgeContact(r, c, myPlayerNum)) { sysMsg("기존 땅과 변이 닿으면 안 됩니다!"); return; }
+                    if (!hasVertexContact(r, c, myPlayerNum)) { sysMsg("기존 땅의 꼭짓점과 맞닿아야 합니다!"); return; }
+                }
+            } else {
+                if (!hasTempEdgeContact(r, c)) { sysMsg("이번 턴에 놓은 칸들과 이어져야 합니다!"); return; }
+                if (hasEdgeContact(r, c, myPlayerNum)) { sysMsg("확장 중 기존 땅과 변이 닿았습니다!"); return; }
+            }
+
+            sysMsg('');
+            currentTempShape.push({r, c});
+            
+            let rem = gameState.diceValue - currentTempShape.length;
+            roomRef.update({ remainingCells: rem }); // 상대방에게 남은 칸수 보여주기 위해 업데이트
+
+            // 모두 배치 완료 시 서버에 확정 기록
+            if (currentTempShape.length === gameState.diceValue) {
+                commitShape();
+            } else {
+                updateUIFromState(); // 로컬 렌더링
+            }
+        }
+
+        function cancelPlacement() {
+            if (myPlayerNum !== gameState.currentPlayer || gameState.state !== 'PLACING') return;
+            currentTempShape = [];
+            roomRef.update({ remainingCells: gameState.diceValue });
+            sysMsg('');
+        }
+
+        function commitShape() {
+            let newBoard = JSON.parse(JSON.stringify(gameState.board));
+            currentTempShape.forEach(pos => newBoard[pos.r][pos.c] = myPlayerNum);
+            
+            let newScore = gameState.scores[myPlayerNum] + gameState.diceValue;
+            let nextPlayer = myPlayerNum === 1 ? 2 : 1;
+
+            let updates = {
+                board: newBoard,
+                [`scores/${myPlayerNum}`]: newScore,
+                currentPlayer: nextPlayer,
+                state: 'WAIT_ROLL',
+                diceValue: 0,
+                remainingCells: 0
+            };
+
+            currentTempShape = []; // 로컬 비우기
+            roomRef.update(updates);
+        }
+
+    </script>
+</body>
+</html>
